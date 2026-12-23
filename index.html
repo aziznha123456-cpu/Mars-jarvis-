@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mars Jarvis</title>
+<script src="https://accounts.google.com/gsi/client" async></script>
+<style>
+:root{--bg:#0d0a14;--glass:rgba(255,255,255,.05);--line:rgba(255,140,90,.25);--mars:#ff7a45;--ice:#7fe3ff;--text:#f1e9e6;color-scheme:dark}
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.5 "Segoe UI",system-ui,sans-serif;color:var(--text);background:radial-gradient(circle at 80% 0,#3a1710,var(--bg) 55%) fixed;min-height:100vh;display:flex}
+nav,.card{background:var(--glass);border:1px solid var(--line);backdrop-filter:blur(14px);border-radius:14px}
+nav{width:190px;margin:12px;padding:14px;display:flex;flex-direction:column;gap:6px;position:sticky;top:12px;height:calc(100vh - 24px)}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--glass);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+button{cursor:pointer}button:hover,button.on{border-color:var(--mars);background:rgba(255,122,69,.18)}
+:focus-visible{outline:2px solid var(--ice)}option{background:var(--bg)}
+main{flex:1;padding:20px;min-width:0;max-width:900px}
+section{display:none}section.on{display:block}
+h1,h2{font-weight:300;margin-bottom:12px}
+.card{padding:14px;margin-bottom:10px;overflow-wrap:anywhere}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.row input,.row textarea{flex:1;min-width:160px}
+.orb{width:220px;height:220px;margin:20px auto;position:relative;border-radius:50%;cursor:pointer}
+.orb i{position:absolute;inset:0;border-radius:50%;border:2px dashed var(--line);animation:spin 30s linear infinite}
+.orb i:nth-child(2){inset:22px;border:3px solid transparent;border-top-color:var(--mars);border-bottom-color:var(--mars);animation-duration:8s}
+.orb i:nth-child(3){inset:55px;border:0;background:radial-gradient(circle,#ffb08a,var(--mars) 35%,transparent 70%);animation:pulse 4s ease-in-out infinite}
+.listening .orb i:nth-child(2){border-top-color:var(--ice);border-bottom-color:var(--ice);animation-duration:2s}
+.listening .orb i:nth-child(3){animation-duration:1s}
+@keyframes spin{to{transform:rotate(360deg)}}@keyframes pulse{50%{transform:scale(.85);opacity:.7}}
+#status,#reply{text-align:center}#reply{color:var(--ice);min-height:24px;margin:8px}
+.done{text-decoration:line-through;opacity:.55}pre{white-space:pre-wrap;font-size:12px}
+@media(max-width:700px){body{display:block;padding-bottom:70px}nav{position:fixed;inset:auto 0 0;top:auto;width:auto;height:auto;margin:0;flex-direction:row;overflow-x:auto;z-index:2;background:var(--bg)}nav b{display:none}}
+@media(prefers-reduced-motion:reduce){.orb i{animation:none!important}}
+</style></head><body>
+<nav><b>Mars Jarvis</b></nav>
+<main>
+<div class="row"><button id="signin">Sign in with Google</button><span id="sync">Not connected</span></div>
+<section id="home"><div class="orb" id="orb" title="Start or stop listening"><i></i><i></i><i></i></div>
+<p id="status">Voice off. Select the orb to start.</p><p id="reply" aria-live="polite"></p>
+<div class="row" style="justify-content:center"><button id="ptt">Hold to talk</button><button id="mute">Mute mic</button></div>
+<div class="card" id="stats"></div></section>
+<section id="memory"><h2>Memory</h2><pre class="card" id="raw"></pre></section>
+<section id="notes"><h2>Notes</h2><div class="row"><input id="noteText" placeholder="New note"><button id="addNote">Save note</button></div>
+<div class="row"><input id="search" placeholder="Search notes"></div><div id="noteList"></div></section>
+<section id="tasks"><h2>Tasks</h2><div class="row"><input id="taskText" placeholder="New task"><select id="prio"><option>high</option><option selected>medium</option><option>low</option></select><button id="addTask">Add task</button></div><div id="taskList"></div></section>
+<section id="console"><h2>Voice console</h2><div class="row"><input id="cmd" placeholder="Type a command, e.g. add task call Sam"><button id="run">Run</button></div><div id="history"></div></section>
+<section id="settings"><h2>Settings</h2><div class="card"><label><input type="checkbox" id="speakOn"> Spoken replies</label></div><button id="signout">Sign out</button></section>
+</main>
+<script>
+const CLIENT_ID='661577326891-3k072lhnl7g099v7kk2kj7cc5i9juk68.apps.googleusercontent.com';
+const FILE='jarvis_data.json', API='https://www.googleapis.com';
+const blank=()=>({notes:[],tasks:[],research:[],settings:{speak:true},conversations:[]});
+const $=id=>document.getElementById(id);
+let data=blank(), token=null, fileId=null, ready=false, dirty=false, owner=null, queue=Promise.resolve();
+
+/* Drive */
+async function api(path,opt={}){
+  const r=await fetch(API+path,{...opt,headers:{Authorization:'Bearer '+token,...opt.headers}});
+  if(r.status===401){token=null;ready=false;$('sync').textContent='Session expired. Sign in again.'}
+  if(!r.ok)throw new Error('Drive error '+r.status);
+  return r;
+}
+const upload=()=>api(`/upload/drive/v3/files/${fileId}?uploadType=media`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify(data,null,2)});
+async function loadMemory(){
+  const q=encodeURIComponent(`name='${FILE}' and trashed=false`);
+  const {files}=await (await api('/drive/v3/files?q='+q)).json();
+  if(files.length){
+    fileId=files[0].id;
+    const t=await (await api(`/drive/v3/files/${fileId}?alt=media`)).text();
+    data={...blank(),...(t?JSON.parse(t):{})};
+  }else{
+    const f=await (await api('/drive/v3/files',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:FILE,mimeType:'application/json'})})).json();
+    fileId=f.id;data=blank();await upload();
+  }
+}
+function persist(){
+  dirty=true;$('sync').textContent='Saving…';
+  const job=queue.then(upload).then(()=>{dirty=false;$('sync').textContent='Saved to Drive';return true})
+    .catch(e=>{$('sync').textContent='Not saved: '+e.message;return false});
+  queue=job;return job;
+}
+/* Memory: save, edit, delete */
+function saveMemory(type,item){data[type].unshift({id:crypto.randomUUID(),created:new Date().toISOString(),...item});render();return persist()}
+function editMemory(type,id,changes){const x=data[type].find(i=>i.id===id);if(x)Object.assign(x,changes);render();return persist()}
+function deleteMemory(type,id){data[type]=data[type].filter(i=>i.id!==id);render();return persist()}
+
+/* Sign in */
+let client;
+$('signin').onclick=()=>{
+  if(!window.google)return say('Google sign-in has not loaded yet.');
+  client??=google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID,scope:'https://www.googleapis.com/auth/drive.file',callback:async res=>{
+    if(res.error)return say('Sign in failed.');
+    token=res.access_token;
+    try{
+      const {user}=await (await api('/drive/v3/about?fields=user')).json();
+      if(dirty&&owner===user.emailAddress){ready=true;await persist()}
+      else{ready=false;await loadMemory();dirty=false;ready=true;$('sync').textContent='Connected: '+user.emailAddress}
+      owner=user.emailAddress;render();
+    }catch(e){$('sync').textContent='Could not load memory: '+e.message}
+  }});
+  client.requestAccessToken();
+};
+$('signout').onclick=async()=>{await queue;if(dirty&&!confirm('Unsaved changes will be lost. Sign out?'))return;if(token)google.accounts.oauth2.revoke(token);token=null;ready=dirty=false;data=blank();$('sync').textContent='Not connected';render()};
+onbeforeunload=e=>{if(dirty)e.preventDefault()};
+
+/* UI */
+const pages=['home','memory','notes','tasks','console','settings'];
+function show(p){pages.forEach(x=>{$(x).classList.toggle('on',x===p);$('nav-'+x).classList.toggle('on',x===p)})}
+pages.forEach(p=>{const b=document.createElement('button');b.id='nav-'+p;b.textContent=p==='console'?'Voice console':p[0].toUpperCase()+p.slice(1);b.onclick=()=>show(p);document.querySelector('nav').append(b)});
+function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+function card(text,actions,cls){const c=el('div','','card');c.append(el('p',text,cls));const r=el('div','','row');actions.forEach(([l,f])=>{const b=el('button',l);b.onclick=f;r.append(b)});c.append(r);return c}
+function fill(id,items,empty){$(id).replaceChildren(...(items.length?items:[el('p',empty)]))}
+const need=()=>ready||(say('Please sign in first.'),false);
+function render(){
+  const q=$('search').value.toLowerCase(), rank={high:0,medium:1,low:2};
+  fill('noteList',data.notes.filter(n=>n.text.toLowerCase().includes(q)).map(n=>card(n.text,[['Edit',()=>{const t=prompt('Edit note',n.text);if(t?.trim()&&need())editMemory('notes',n.id,{text:t.trim()})}],['Delete',()=>need()&&confirm('Delete this note?')&&deleteMemory('notes',n.id)]])),'No notes to show.');
+  fill('taskList',[...data.tasks].sort((a,b)=>a.done-b.done||rank[a.priority]-rank[b.priority]).map(t=>card(`${t.text} (${t.priority})`,[[t.done?'Reopen':'Complete',()=>need()&&editMemory('tasks',t.id,{done:!t.done})],['Change priority',()=>need()&&editMemory('tasks',t.id,{priority:{low:'medium',medium:'high',high:'low'}[t.priority]})],['Delete',()=>need()&&deleteMemory('tasks',t.id)]],t.done?'done':'')),'No tasks yet. Add one above.');
+  fill('history',data.conversations.map(c=>card(`You: ${c.command}\nJarvis: ${c.reply}`,[])),'No commands yet.');
+  $('stats').textContent=`${data.notes.length} notes, ${data.tasks.filter(t=>!t.done).length} open tasks`;
+  $('raw').textContent=JSON.stringify(data,null,2);$('speakOn').checked=data.settings.speak;
+}
+
+/* Commands */
+async function addItem(type,item){if(!ready)return 'Please sign in first.';return await saveMemory(type,item)?`I have saved your ${type==='notes'?'note':'task'}.`:'I could not save that to Drive.'}
+function find(type,words){const m=data[type].filter(i=>i.text.toLowerCase().includes(words.toLowerCase()));return m.length===1?m[0]:m.length?'More than one matches. Please be more specific.':'I could not find that.'}
+async function act(type,words,fn,ok){if(!ready)return 'Please sign in first.';const x=find(type,words);if(typeof x==='string')return x;return await fn(x)?ok:'I could not save that to Drive.'}
+async function handle(command){
+  const c=command.trim().replace(/[.?!]+$/,'');let m,reply;
+  if(m=c.match(/^(?:show|open)(?: my)? (notes?|tasks?|memory|settings|home)$/i)){const p=m[1].toLowerCase();show(p.startsWith('note')?'notes':p.startsWith('task')?'tasks':p);reply='Here you go.'}
+  else if(m=c.match(/^search(?: my)? notes?(?: for)? (.+)/i)){$('search').value=m[1];show('notes');render();reply='Showing matching notes.'}
+  else if(m=c.match(/^delete(?: the)? (note|task) (.+)/i)){const t=m[1].toLowerCase()+'s';reply=await act(t,m[2],x=>deleteMemory(t,x.id),'Deleted.')}
+  else if(m=c.match(/^complete(?: the)? task (.+)/i))reply=await act('tasks',m[1],x=>editMemory('tasks',x.id,{done:true}),'Task completed.');
+  else if(m=c.match(/^(?:set )?priority (?:of )?(.+) to (high|medium|low)$/i))reply=await act('tasks',m[1],x=>editMemory('tasks',x.id,{priority:m[2].toLowerCase()}),'Priority updated.');
+  else if(m=c.match(/^(?:add|create|new)(?: a)?(?: (high|medium|low) priority)? task (.+)/i))reply=await addItem('tasks',{text:m[2],priority:(m[1]||'medium').toLowerCase(),done:false});
+  else if(m=c.match(/^(?:(?:add|at|save|take|create|new)(?: a)? )?note (.+)/i))reply=await addItem('notes',{text:m[1]});
+  else reply='I do not know that command yet.';
+  say(reply);if(ready)saveMemory('conversations',{command:c,reply});
+}
+
+/* Voice */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec, wanted=false, running=false, speaking=false, held=false, armed=0;
+function say(text){
+  $('reply').textContent=text;
+  if(!data.settings.speak||!window.speechSynthesis)return;
+  speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(text);
+  speaking=true;rec?.abort();
+  u.onend=u.onerror=()=>{if(speechSynthesis.speaking)return;speaking=false;start()};
+  speechSynthesis.speak(u);
+}
+function status(){document.body.classList.toggle('listening',running);$('status').textContent=running?'Listening. Say “Jarvis” and your command.':'Voice off. Select the orb to start.'}
+function start(){if(rec&&(wanted||held)&&!running&&!speaking)try{rec.start()}catch{}}
+function stop(){wanted=held=false;rec?.abort()}
+if(SR){
+  rec=new SR();rec.continuous=true;rec.lang='en-US';
+  rec.onstart=()=>{running=true;status()};
+  rec.onend=()=>{running=false;status();setTimeout(start,300)};
+  rec.onerror=e=>{if(['not-allowed','service-not-allowed','audio-capture','network'].includes(e.error)){stop();say('Microphone or speech service unavailable: '+e.error)}};
+  rec.onresult=e=>{
+    let t=e.results[e.results.length-1][0].transcript.trim();
+    const w=t.match(/\b(?:jarvis|jervis|javis)\b[,.]?\s*/i);
+    if(w)t=t.slice(w.index+w[0].length);else if(!held&&Date.now()>armed)return;
+    held=false;
+    if(t){armed=0;handle(t)}else{armed=Date.now()+8000;say('Yes?')}
+  };
+}else{$('status').textContent='Voice needs Chrome or Edge. Typed commands still work.'}
+const listen=()=>{wanted=true;start()};
+$('orb').onclick=()=>wanted?stop():listen();
+$('mute').onclick=()=>{const on=$('mute').classList.toggle('on');$('mute').textContent=on?'Unmute mic':'Mute mic';on?stop():listen()};
+$('ptt').onpointerdown=()=>{speechSynthesis.cancel();speaking=false;held=true;start()};
+$('ptt').onpointerup=$('ptt').onpointercancel=()=>{if(!wanted)rec?.stop();setTimeout(()=>{held=false;if(!wanted)rec?.abort()},2000)};
+
+const submit=(id,fn)=>$(id).onkeydown=e=>e.key==='Enter'&&fn();
+async function fromInput(id,type,extra){const t=$(id).value.trim();if(!t||!need())return;$(id).value='';say(await addItem(type,{text:t,...extra}))}
+$('addNote').onclick=()=>fromInput('noteText','notes');submit('noteText',$('addNote').onclick);
+$('addTask').onclick=()=>fromInput('taskText','tasks',{priority:$('prio').value,done:false});submit('taskText',$('addTask').onclick);
+$('run').onclick=()=>{const t=$('cmd').value.trim();if(t){$('cmd').value='';handle(t)}};submit('cmd',$('run').onclick);
+$('search').oninput=render;
+$('speakOn').onchange=e=>{data.settings.speak=e.target.checked;if(ready)persist()};
+show('home');render();
+</script></body></html>
